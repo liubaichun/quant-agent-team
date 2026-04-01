@@ -1,35 +1,34 @@
 #!/bin/bash
 #================================================================
 # SysGuard 状态报告脚本
-# 生成定时状态报告推送至企业微信
+# 每天9:00推送日报
 #================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_DIR="$SCRIPT_DIR/../config"
 STATE_DIR="$SCRIPT_DIR/../state"
 LOG_DIR="$SCRIPT_DIR/../logs"
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
-REPORT_FILE="$STATE_DIR/heartbeat_report.json"
-ALERT_FILE="$STATE_DIR/alerts.json"
+
+source "$CONFIG_DIR/push_config.sh"
 
 log_info() { echo "[$TIMESTAMP] [INFO] $1" >> "$LOG_DIR/status.log"; }
 
-# 发送企业微信消息（通过OpenClaw）
-send_wecom() {
+send_report() {
     local message=$1
     
-    log_info "发送状态报告"
-    
-    # 通过OpenClaw发送企业微信消息
-    openclaw agent --agent system-ops --message "$message" --deliver --reply-channel wecom 2>/dev/null || true
+    curl -s -X POST "$FEISHU_WEBHOOK" \
+        -H "Content-Type: application/json" \
+        -d "{\"msg_type\": \"text\", \"content\": {\"text\": \"$message\"}}" \
+        > /dev/null 2>&1 &
 }
 
-# 生成日报
 generate_daily_report() {
-    if [ -f "$REPORT_FILE" ]; then
-        status=$(grep -o '"status": "[^"]*"' "$REPORT_FILE" | cut -d'"' -f4)
-        cpu=$(grep -o '"cpu_usage_percent": [0-9.]*' "$REPORT_FILE" | grep -o '[0-9.]*')
-        mem=$(grep -o '"memory_usage_percent": [0-9.]*' "$REPORT_FILE" | grep -o '[0-9.]*')
-        disk=$(grep -o '"disk_usage_percent": [0-9.]*' "$REPORT_FILE" | grep -o '[0-9.]*')
+    if [ -f "$STATE_DIR/heartbeat_report.json" ]; then
+        status=$(grep -o '"status": "[^"]*"' "$STATE_DIR/heartbeat_report.json" | cut -d'"' -f4)
+        cpu=$(grep -o '"cpu_usage_percent": [0-9.]*' "$STATE_DIR/heartbeat_report.json" | grep -o '[0-9.]*' | head -1)
+        mem=$(grep -o '"memory_usage_percent": [0-9.]*' "$STATE_DIR/heartbeat_report.json" | grep -o '[0-9.]*' | head -1)
+        disk=$(grep -o '"disk_usage_percent": [0-9.]*' "$STATE_DIR/heartbeat_report.json" | grep -o '[0-9.]*' | head -1)
         
         local message="【SysGuard 日报】
 时间: $TIMESTAMP
@@ -38,9 +37,6 @@ generate_daily_report() {
 CPU使用率: ${cpu}%
 内存使用率: ${mem}%
 磁盘使用率: ${disk}%
-
-Agent军团状态: 运行中
-监控服务: 正常
 ─────────────────
 量化Agent军团(5):
 • DE01-DataSmith ✅
@@ -49,14 +45,9 @@ Agent军团状态: 运行中
 • PM-001-PortMaster ✅
 • SO-001-SysGuard ✅"
         
-        send_wecom "$message"
+        send_report "$message"
         log_info "日报已推送"
     fi
 }
 
-main() {
-    log_info "生成定时状态报告"
-    generate_daily_report
-}
-
-main "$@"
+generate_daily_report

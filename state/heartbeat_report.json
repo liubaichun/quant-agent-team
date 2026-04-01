@@ -1,0 +1,15 @@
+{
+  "timestamp": "2026-04-01 13:15:01",
+  "agent_id": "SO-001",
+  "agent_name": "SysGuard",
+  "status": "critical",
+  "system_metrics": {
+    "cpu_usage_percent": 19.0,
+    "memory_usage_percent": 59.0916,
+    "disk_usage_percent": 62
+  },
+  "docker_status": "error",
+  "process_status": "healthy",
+  "network_status": "healthy",
+  "monitoring_status": "healthy"
+}

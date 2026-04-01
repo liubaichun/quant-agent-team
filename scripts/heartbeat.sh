@@ -8,23 +8,24 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_DIR="$SCRIPT_DIR/../config"
 LOG_DIR="$SCRIPT_DIR/../logs"
 STATE_DIR="$SCRIPT_DIR/../state"
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
-ALERT_FILE="$STATE_DIR/alerts.json"
 HOSTNAME=$(hostname)
 
-# 初始化告警状态
-[ ! -d "$STATE_DIR" ] && mkdir -p "$STATE_DIR"
-[ ! -f "$ALERT_FILE" ] && echo '{"active_alerts": 0, "last_check": ""}' > "$ALERT_FILE"
+# 加载推送配置
+source "$CONFIG_DIR/push_config.sh"
 
-# 日志函数
+[ ! -d "$LOG_DIR" ] && mkdir -p "$LOG_DIR"
+[ ! -d "$STATE_DIR" ] && mkdir -p "$STATE_DIR"
+
 log_info() { echo "[$TIMESTAMP] [INFO] $1" >> "$LOG_DIR/heartbeat.log"; }
 log_warn() { echo "[$TIMESTAMP] [WARN] $1" >> "$LOG_DIR/heartbeat.log"; }
 log_error() { echo "[$TIMESTAMP] [ERROR] $1" >> "$LOG_DIR/heartbeat.log"; }
 
 #================================================================
-# 发送企业微信消息（通过OpenClaw，无阻塞）
+# 发送飞书告警
 #================================================================
 send_alert() {
     local level=$1
@@ -38,12 +39,11 @@ send_alert() {
 主机: $HOSTNAME
 内容: $content"
     
-    # 通过OpenClaw发送企业微信消息（后台执行，10秒超时）
-    timeout 10 openclaw agent --agent system-ops --message "$message" --deliver --reply-channel wecom > /dev/null 2>&1 &
-    
-    # 更新告警计数
-    local count=$(cat "$ALERT_FILE" | grep -o '"active_alerts": [0-9]*' | grep -o '[0-9]*')
-    echo "{\"active_alerts\": $((count + 1)), \"last_check\": \"$TIMESTAMP\"}" > "$ALERT_FILE"
+    # 飞书Webhook推送
+    curl -s -X POST "$FEISHU_WEBHOOK" \
+        -H "Content-Type: application/json" \
+        -d "{\"msg_type\": \"text\", \"content\": {\"text\": \"$message\"}}" \
+        > /dev/null 2>&1 &
 }
 
 #================================================================
@@ -52,7 +52,6 @@ send_alert() {
 check_resources() {
     log_info "检查服务器资源..."
     
-    # CPU使用率
     cpu_usage=$(top -bn1 | grep "Cpu(s)" | awk '{print $2}' | cut -d'%' -f1)
     cpu_status="healthy"
     if (( $(echo "$cpu_usage > 80" | bc -l) )); then
@@ -61,7 +60,6 @@ check_resources() {
         send_alert "P2" "CPU使用率过高" "当前: ${cpu_usage}%"
     fi
     
-    # 内存使用率
     mem_usage=$(free | grep Mem | awk '{print $3/$2 * 100.0}')
     mem_status="healthy"
     if (( $(echo "$mem_usage > 85" | bc -l) )); then
@@ -70,7 +68,6 @@ check_resources() {
         send_alert "P2" "内存使用率过高" "当前: ${mem_usage}%"
     fi
     
-    # 磁盘使用率
     disk_usage=$(df -h / | awk 'NR==2 {print $5}' | cut -d'%' -f1)
     disk_status="healthy"
     if [ "$disk_usage" -gt 90 ]; then
@@ -79,7 +76,7 @@ check_resources() {
         send_alert "P0" "磁盘空间不足" "当前: ${disk_usage}%"
     fi
     
-    echo "$cpu_usage $mem_usage $disk_usage $cpu_status $mem_status $disk_status"
+    echo "$cpu_usage $mem_usage $disk_usage"
 }
 
 #================================================================
@@ -95,7 +92,7 @@ check_docker() {
         if ! docker ps --format '{{.Names}}' | grep -q "$container" 2>/dev/null; then
             docker_status="error"
             log_error "关键容器停止: $container"
-            send_alert "P1" "关键容器停止" "$container 已停止，正在重启..."
+            send_alert "P1" "关键容器停止" "$container 已停止"
             docker restart "$container" > /dev/null 2>&1 || true
         fi
     done
@@ -113,7 +110,6 @@ check_processes() {
     infra_procs=("nginx" "gunicorn" "celery")
     process_status="healthy"
     
-    # 检查Agent进程
     for agent in "${agents[@]}"; do
         if ! pgrep -f "$agent" > /dev/null 2>&1; then
             log_warn "Agent进程消失: $agent"
@@ -121,7 +117,6 @@ check_processes() {
         fi
     done
     
-    # 检查基础设施进程
     for proc in "${infra_procs[@]}"; do
         if ! pgrep -f "$proc" > /dev/null 2>&1; then
             log_error "基础设施进程消失: $proc"
@@ -142,14 +137,12 @@ check_network() {
     services=("prometheus:9090" "grafana:3000" "alertmanager:9093")
     network_status="healthy"
     
-    # 检查外网
     if ! timeout 5 ping -c 1 8.8.8.8 > /dev/null 2>&1; then
         network_status="error"
         log_error "外网连接失败"
         send_alert "P1" "网络异常" "外网连接失败"
     fi
     
-    # 检查内网端口
     for service in "${services[@]}"; do
         host=$(echo "$service" | cut -d: -f1)
         port=$(echo "$service" | cut -d: -f2)
@@ -212,8 +205,7 @@ generate_report() {
   "docker_status": "$docker_status",
   "process_status": "$process_status",
   "network_status": "$network_status",
-  "monitoring_status": "$monitoring_status",
-  "uptime_days": $(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
+  "monitoring_status": "$monitoring_status"
 }
 EOF
     
@@ -226,7 +218,6 @@ EOF
 main() {
     log_info "========== 心跳检查开始 =========="
     
-    # 执行各项检查
     resources=$(check_resources)
     cpu_usage=$(echo "$resources" | awk '{print $1}')
     mem_usage=$(echo "$resources" | awk '{print $2}')
@@ -236,7 +227,6 @@ main() {
     network_status=$(check_network)
     monitoring_status=$(check_monitoring)
     
-    # 生成报告
     generate_report "$cpu_usage" "$mem_usage" "$disk_usage" "$docker_status" "$process_status" "$network_status" "$monitoring_status"
     
     log_info "========== 心跳检查完成 =========="
