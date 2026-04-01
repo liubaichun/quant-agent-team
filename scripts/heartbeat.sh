@@ -24,7 +24,7 @@ log_warn() { echo "[$TIMESTAMP] [WARN] $1" >> "$LOG_DIR/heartbeat.log"; }
 log_error() { echo "[$TIMESTAMP] [ERROR] $1" >> "$LOG_DIR/heartbeat.log"; }
 
 #================================================================
-# 发送企业微信消息（通过OpenClaw）
+# 发送企业微信消息（通过OpenClaw，无阻塞）
 #================================================================
 send_alert() {
     local level=$1
@@ -38,8 +38,8 @@ send_alert() {
 主机: $HOSTNAME
 内容: $content"
     
-    # 通过OpenClaw发送企业微信消息
-    openclaw agent --agent system-ops --message "$message" --deliver --reply-channel wecom 2>/dev/null || true
+    # 通过OpenClaw发送企业微信消息（后台执行，10秒超时）
+    timeout 10 openclaw agent --agent system-ops --message "$message" --deliver --reply-channel wecom > /dev/null 2>&1 &
     
     # 更新告警计数
     local count=$(cat "$ALERT_FILE" | grep -o '"active_alerts": [0-9]*' | grep -o '[0-9]*')
@@ -92,11 +92,11 @@ check_docker() {
     docker_status="healthy"
     
     for container in "${critical_containers[@]}"; do
-        if ! docker ps --format '{{.Names}}' | grep -q "$container"; then
+        if ! docker ps --format '{{.Names}}' | grep -q "$container" 2>/dev/null; then
             docker_status="error"
             log_error "关键容器停止: $container"
             send_alert "P1" "关键容器停止" "$container 已停止，正在重启..."
-            docker restart "$container" 2>/dev/null || true
+            docker restart "$container" > /dev/null 2>&1 || true
         fi
     done
     
@@ -116,9 +116,8 @@ check_processes() {
     # 检查Agent进程
     for agent in "${agents[@]}"; do
         if ! pgrep -f "$agent" > /dev/null 2>&1; then
-            log_warn "Agent进程消失: $agent，尝试重启..."
+            log_warn "Agent进程消失: $agent"
             process_status="warning"
-            echo "$agent" >> "$STATE_DIR/restart_queue.txt"
         fi
     done
     
@@ -144,7 +143,7 @@ check_network() {
     network_status="healthy"
     
     # 检查外网
-    if ! ping -c 2 8.8.8.8 > /dev/null 2>&1; then
+    if ! timeout 5 ping -c 1 8.8.8.8 > /dev/null 2>&1; then
         network_status="error"
         log_error "外网连接失败"
         send_alert "P1" "网络异常" "外网连接失败"
@@ -154,10 +153,9 @@ check_network() {
     for service in "${services[@]}"; do
         host=$(echo "$service" | cut -d: -f1)
         port=$(echo "$service" | cut -d: -f2)
-        if ! nc -z localhost "$port" > /dev/null 2>&1; then
+        if ! nc -z -w 3 localhost "$port" > /dev/null 2>&1; then
             network_status="error"
             log_error "端口 $port 服务未启动: $host"
-            send_alert "P1" "服务端口异常" "$host:$port 未响应"
         fi
     done
     
@@ -172,11 +170,10 @@ check_monitoring() {
     
     monitoring_status="healthy"
     
-    if ! curl -s http://localhost:9090/-/healthy > /dev/null 2>&1; then
+    if ! timeout 5 curl -s http://localhost:9090/-/healthy > /dev/null 2>&1; then
         monitoring_status="error"
         log_error "Prometheus健康检查失败"
-        send_alert "P0" "监控系统异常" "Prometheus健康检查失败，正在重启..."
-        systemctl restart prometheus 2>/dev/null || docker restart prometheus 2>/dev/null || true
+        send_alert "P0" "监控系统异常" "Prometheus健康检查失败"
     fi
     
     echo "$monitoring_status"
