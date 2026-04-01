@@ -13,15 +13,14 @@ ALERT_FILE="$STATE_DIR/alerts.json"
 
 log_info() { echo "[$TIMESTAMP] [INFO] $1" >> "$LOG_DIR/status.log"; }
 
-# 发送企业微信消息
+# 发送企业微信消息（通过OpenClaw）
 send_wecom() {
     local message=$1
-    local webhook_url="YOUR_WECOM_WEBHOOK_URL"
     
-    curl -s -X POST "$webhook_url" \
-        -H 'Content-Type: application/json' \
-        -d "{\"msgtype\": \"text\", \"text\": {\"content\": \"$message\"}}" \
-        > /dev/null 2>&1 || true
+    log_info "发送状态报告"
+    
+    # 通过OpenClaw发送企业微信消息
+    openclaw agent --agent system-ops --message "$message" --deliver --reply-channel wecom 2>/dev/null || true
 }
 
 # 生成日报

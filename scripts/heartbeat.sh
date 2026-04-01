@@ -24,6 +24,29 @@ log_warn() { echo "[$TIMESTAMP] [WARN] $1" >> "$LOG_DIR/heartbeat.log"; }
 log_error() { echo "[$TIMESTAMP] [ERROR] $1" >> "$LOG_DIR/heartbeat.log"; }
 
 #================================================================
+# 发送企业微信消息（通过OpenClaw）
+#================================================================
+send_alert() {
+    local level=$1
+    local title=$2
+    local content=$3
+    
+    log_info "发送告警 [$level]: $title - $content"
+    
+    local message="【$level】$title
+时间: $TIMESTAMP
+主机: $HOSTNAME
+内容: $content"
+    
+    # 通过OpenClaw发送企业微信消息
+    openclaw agent --agent system-ops --message "$message" --deliver --reply-channel wecom 2>/dev/null || true
+    
+    # 更新告警计数
+    local count=$(cat "$ALERT_FILE" | grep -o '"active_alerts": [0-9]*' | grep -o '[0-9]*')
+    echo "{\"active_alerts\": $((count + 1)), \"last_check\": \"$TIMESTAMP\"}" > "$ALERT_FILE"
+}
+
+#================================================================
 # 1. 服务器资源检查
 #================================================================
 check_resources() {
@@ -95,7 +118,6 @@ check_processes() {
         if ! pgrep -f "$agent" > /dev/null 2>&1; then
             log_warn "Agent进程消失: $agent，尝试重启..."
             process_status="warning"
-            # 记录需要重启
             echo "$agent" >> "$STATE_DIR/restart_queue.txt"
         fi
     done
@@ -158,34 +180,6 @@ check_monitoring() {
     fi
     
     echo "$monitoring_status"
-}
-
-#================================================================
-# 告警推送（企业微信）
-#================================================================
-send_alert() {
-    local level=$1
-    local title=$2
-    local content=$3
-    
-    log_info "发送告警 [$level]: $title - $content"
-    
-    # 企业微信Webhook推送
-    webhook_url="YOUR_WECOM_WEBHOOK_URL"
-    
-    local message="【$level】$title
-时间: $TIMESTAMP
-主机: $HOSTNAME
-内容: $content"
-    
-    curl -s -X POST "$webhook_url" \
-        -H 'Content-Type: application/json' \
-        -d "{\"msgtype\": \"text\", \"text\": {\"content\": \"$message\"}}" \
-        > /dev/null 2>&1 || true
-    
-    # 更新告警计数
-    local count=$(cat "$ALERT_FILE" | grep -o '"active_alerts": [0-9]*' | grep -o '[0-9]*')
-    echo "{\"active_alerts\": $((count + 1)), \"last_check\": \"$TIMESTAMP\"}" > "$ALERT_FILE"
 }
 
 #================================================================
